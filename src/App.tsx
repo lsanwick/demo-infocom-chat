@@ -1,12 +1,9 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
-import {
-  TamboProvider,
-  useTamboThread,
-  useTamboThreadInput,
-} from '@tambo-ai/react';
-import { tools } from './lib/tambo';
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
+import { useOllamaChat } from './lib/useOllamaChat';
+import { tools, createToolExecutor } from './lib/tools';
 import { initializeGame, isGameInitialized, clearGameSave, resetGame } from './lib/zmachine';
 import { games, getLastPlayedGame, setLastPlayedGame, getGameById, type GameInfo } from './lib/games';
+import { checkOllamaConnection, checkModelAvailable } from './lib/ollama';
 import './App.css';
 
 const systemPrompt = `You ARE the text adventure game. You are not an assistant or helper - you are the game itself, enhanced with natural language understanding.
@@ -56,32 +53,20 @@ function TipsBanner({ collapsed }: { collapsed: boolean }) {
   );
 }
 
-// Extract sendGameCommand calls from message toolCallRequest
-function extractGameCommand(message: unknown): string | null {
-  if (
-    typeof message === 'object' &&
-    message !== null &&
-    'toolCallRequest' in message &&
-    typeof message.toolCallRequest === 'object' &&
-    message.toolCallRequest !== null
-  ) {
-    const request = message.toolCallRequest as {
-      toolName?: string;
-      parameters?: Array<{ parameterName?: string; parameterValue?: string }>;
-    };
-    if (request.toolName === 'sendGameCommand' && Array.isArray(request.parameters)) {
-      const commandParam = request.parameters.find(p => p.parameterName === 'command');
-      if (commandParam?.parameterValue) {
-        return commandParam.parameterValue;
-      }
+// Extract sendGameCommand calls from message toolCalls
+function extractGameCommand(message: { toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }> }): string | null {
+  if (message.toolCalls && message.toolCalls.length > 0) {
+    const sendGameCommandCall = message.toolCalls.find(tc => tc.name === 'sendGameCommand');
+    if (sendGameCommandCall && typeof sendGameCommandCall.arguments.command === 'string') {
+      return sendGameCommandCall.arguments.command;
     }
   }
   return null;
 }
 
 function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps) {
-  const { thread } = useTamboThread();
-  const { value, setValue, submit, isPending } = useTamboThreadInput();
+  const toolExecutor = useMemo(() => createToolExecutor(), []);
+  const { messages, input, setInput, submit, isPending } = useOllamaChat(systemPrompt, tools, toolExecutor);
   const messagesRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -90,7 +75,7 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
   // Auto-scroll to bottom when messages change
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [thread.messages, isPending]);
+  }, [messages, isPending]);
 
   // Refocus input when submission completes
   useEffect(() => {
@@ -100,16 +85,16 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
   }, [isPending]);
 
   // Show thinking indicator only before assistant starts responding
-  const lastMessage = thread.messages[thread.messages.length - 1];
+  const lastMessage = messages[messages.length - 1];
   const showThinking = isPending && lastMessage?.role !== 'assistant';
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!value.trim() || isPending) return;
+    if (!input.trim() || isPending) return;
     if (!tipsBannerCollapsed) {
       setTipsBannerCollapsed(true);
     }
-    submit({ streamResponse: true });
+    submit();
   };
 
   const handleScroll = useCallback(() => {
@@ -127,7 +112,7 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
           </div>
         )}
         <TipsBanner collapsed={tipsBannerCollapsed} />
-        {thread.messages
+        {messages
           .filter((message) => message.role === 'user' || message.role === 'assistant')
           .map((message) => {
             const command = message.role === 'assistant' ? extractGameCommand(message) : null;
@@ -135,15 +120,7 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
             return (
               <div key={message.id} className="message-group">
                 <div className={`message ${message.role}`}>
-                  <div className="message-content">
-                    {typeof message.content === 'string'
-                      ? message.content
-                      : Array.isArray(message.content)
-                        ? message.content.map((part, i) =>
-                            'text' in part && part.text ? <span key={i}>{part.text}</span> : null
-                          )
-                        : null}
-                  </div>
+                  <div className="message-content">{message.content}</div>
                 </div>
                 {/* Show command after assistant response */}
                 {showCommands && command && (
@@ -166,15 +143,15 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
         <input
           ref={inputRef}
           type="text"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
           placeholder="What do you want to do?"
           disabled={isPending}
           autoFocus
         />
         <button
           type="submit"
-          disabled={isPending || !value.trim()}
+          disabled={isPending || !input.trim()}
           className={isPending ? 'loading' : ''}
           onMouseDown={(e) => e.preventDefault()}
           onTouchStart={(e) => e.preventDefault()}
@@ -217,13 +194,14 @@ function InfoModal({ onClose }: { onClose: () => void }) {
         </section>
 
         <section>
-          <h3>Natural Language via Tambo</h3>
+          <h3>Natural Language via Ollama</h3>
           <p>
             The chat interface is powered by{' '}
-            <a href="https://tambo.co" target="_blank" rel="noopener noreferrer">
-              Tambo
+            <a href="https://ollama.com" target="_blank" rel="noopener noreferrer">
+              Ollama
             </a>
-            , which manages conversation history, streaming responses, and tool orchestration.
+            , running locally on your machine. The application uses a local LLM (default: deepseek-r1:7b)
+            to manage conversation history, streaming responses, and tool orchestration.
             When you type a message, the LLM translates it into commands the game understands
             via simple tool calls.
           </p>
@@ -269,9 +247,10 @@ interface GameLoaderProps {
   onScroll: (scrollTop: number) => void;
   onChangeGame: () => void;
   showCommands: boolean;
+  resetKey: number;
 }
 
-function GameLoader({ game, onScroll, onChangeGame, showCommands }: GameLoaderProps) {
+function GameLoader({ game, onScroll, onChangeGame, showCommands, resetKey }: GameLoaderProps) {
   const [gameOutput, setGameOutput] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -313,14 +292,18 @@ function GameLoader({ game, onScroll, onChangeGame, showCommands }: GameLoaderPr
     );
   }
 
-  return <ChatInterface gameIntro={gameOutput} onScroll={onScroll} showCommands={showCommands} />;
+  return <ChatInterface key={`${game.id}-${resetKey}`} gameIntro={gameOutput} onScroll={onScroll} showCommands={showCommands} />;
 }
 
-function App() {
-  const { startNewThread } = useTamboThread();
+interface AppProps {
+  startNewThread: () => void;
+}
+
+function App({ startNewThread }: AppProps) {
   const [headerCollapsed, setHeaderCollapsed] = useState(false);
   const [showCommands, setShowCommands] = useState(false);
   const [showInfo, setShowInfo] = useState(false);
+  const [gameResetKey, setGameResetKey] = useState(0);
 
   // Initialize selected game from URL path, localStorage, or null
   const [selectedGame, setSelectedGame] = useState<GameInfo | null>(() => {
@@ -362,6 +345,7 @@ function App() {
         if (game) {
           resetGame();
           setSelectedGame(game);
+          setGameResetKey((prev) => prev + 1);
           startNewThread();
           return;
         }
@@ -369,6 +353,7 @@ function App() {
       // No valid game in URL, go to selector
       resetGame();
       setSelectedGame(null);
+      setGameResetKey((prev) => prev + 1);
       startNewThread();
     };
 
@@ -390,6 +375,7 @@ function App() {
   const handleChangeGame = useCallback(() => {
     resetGame();
     setSelectedGame(null);
+    setGameResetKey((prev) => prev + 1);
     startNewThread();
     // Update URL back to root
     window.history.pushState({}, '', '/');
@@ -399,6 +385,7 @@ function App() {
     if (confirm('Start a new game? Your progress will be lost.')) {
       clearGameSave();
       resetGame();
+      setGameResetKey((prev) => prev + 1);
       startNewThread();
       // If multiple games, go back to selector
       if (games.length > 1) {
@@ -444,56 +431,74 @@ function App() {
       </header>
       <main>
         {selectedGame ? (
-          <GameLoader game={selectedGame} onScroll={handleScroll} onChangeGame={handleChangeGame} showCommands={showCommands} />
+          <GameLoader game={selectedGame} onScroll={handleScroll} onChangeGame={handleChangeGame} showCommands={showCommands} resetKey={gameResetKey} />
         ) : (
           <GameSelector onSelectGame={handleSelectGame} />
         )}
       </main>
       <footer>
-        Built with ❤️ with <a href="https://tambo.co" target="_blank" rel="noopener noreferrer">Tambo</a> | <a href="https://github.com/tambo-ai/demo-infocom-chat" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://news.ycombinator.com/item?id=46786618" target="_blank" rel="noopener noreferrer">Join the discussion on HN</a>
+        Built with ❤️ with <a href="https://ollama.com" target="_blank" rel="noopener noreferrer">Ollama</a> | <a href="https://github.com/tambo-ai/demo-infocom-chat" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://news.ycombinator.com/item?id=46786618" target="_blank" rel="noopener noreferrer">Join the discussion on HN</a>
       </footer>
       {showInfo && <InfoModal onClose={() => setShowInfo(false)} />}
     </div>
   );
 }
 
-const initialMessages = [
-  {
-    id: 'system-message',
-    role: 'system' as const,
-    content: [{ type: 'text' as const, text: systemPrompt }],
-    createdAt: new Date().toISOString(),
-    componentState: {},
-  },
-];
-
 function AppWithProviders() {
-  const apiKey = import.meta.env.VITE_TAMBO_API_KEY;
-  const [contextKey] = useState(() => {
-    const storageKey = 'infocom-chat-user-id';
-    let userId = localStorage.getItem(storageKey);
-    if (!userId) {
-      userId = crypto.randomUUID();
-      localStorage.setItem(storageKey, userId);
-    }
-    return userId;
-  });
+  const [ollamaError, setOllamaError] = useState<string | null>(null);
+  const [checkingOllama, setCheckingOllama] = useState(true);
+  const [startNewThreadKey, setStartNewThreadKey] = useState(0);
 
-  if (!apiKey) {
+  useEffect(() => {
+    async function checkOllama() {
+      setCheckingOllama(true);
+      setOllamaError(null);
+
+      const isConnected = await checkOllamaConnection();
+      if (!isConnected) {
+        setOllamaError('Cannot connect to Ollama. Please make sure Ollama is running (run `ollama serve`).');
+        setCheckingOllama(false);
+        return;
+      }
+
+      const modelAvailable = await checkModelAvailable();
+      if (!modelAvailable) {
+        const modelName = import.meta.env.VITE_OLLAMA_MODEL || 'qwen2.5:7b';
+        setOllamaError(`Model not found. Please pull the model first (run \`ollama pull ${modelName}\`).`);
+        setCheckingOllama(false);
+        return;
+      }
+
+      setCheckingOllama(false);
+    }
+
+    checkOllama();
+  }, []);
+
+  const handleStartNewThread = useCallback(() => {
+    setStartNewThreadKey((prev) => prev + 1);
+  }, []);
+
+  if (checkingOllama) {
     return (
-      <div className="error-screen">
-        <h1>Missing API Key</h1>
-        <p>Please set VITE_TAMBO_API_KEY in your .env file</p>
-        <p>Copy .env.example to .env and add your Tambo API key</p>
+      <div className="loading-screen">
+        <h1>Checking Ollama Connection...</h1>
+        <p>Verifying local Ollama instance</p>
       </div>
     );
   }
 
-  return (
-    <TamboProvider apiKey={apiKey} tools={tools} initialMessages={initialMessages} contextKey={contextKey}>
-      <App />
-    </TamboProvider>
-  );
+  if (ollamaError) {
+    return (
+      <div className="error-screen">
+        <h1>Ollama Connection Error</h1>
+        <p>{ollamaError}</p>
+        <button onClick={() => window.location.reload()}>Retry</button>
+      </div>
+    );
+  }
+
+  return <App key={startNewThreadKey} startNewThread={handleStartNewThread} />;
 }
 
 export default AppWithProviders;

@@ -1,23 +1,16 @@
-import { TamboTool } from '@tambo-ai/react';
-import { z } from 'zod';
 import { getGameRunner } from './zmachine';
+import type { OllamaTool } from './ollama';
 
-const inputSchema = z.object({
-  command: z.string().describe('The Infocom command to execute (e.g., "TAKE LAMP", "GO NORTH", "INVENTORY")'),
-});
+export type ToolExecutor = {
+  sendGameCommand: (command: string) => Promise<{ output: string; error: boolean }>;
+};
 
-const outputSchema = z.object({
-  output: z.string().describe('The game response text'),
-  error: z.boolean().describe('Whether an error occurred'),
-});
-
-type ToolInput = z.infer<typeof inputSchema>;
-type ToolOutput = z.infer<typeof outputSchema>;
-
-export const tools: TamboTool<ToolInput, ToolOutput>[] = [
+export const tools: OllamaTool[] = [
   {
-    name: 'sendGameCommand',
-    description: `Execute a command in the Infocom text adventure game.
+    type: 'function',
+    function: {
+      name: 'sendGameCommand',
+      description: `Execute a command in the Infocom text adventure game.
 
       CRITICAL: You MUST call this tool for EVERY user message. The user is playing a game and
       expects their input to be translated into game commands. Never respond without making at
@@ -55,7 +48,38 @@ export const tools: TamboTool<ToolInput, ToolOutput>[] = [
       - "Look around" -> LOOK
       - "Pick up the sword" -> TAKE SWORD
       - "Go through the door" -> ENTER or appropriate direction`,
-    tool: async ({ command }) => {
+      parameters: {
+        type: 'object',
+        properties: {
+          command: {
+            type: 'string',
+            description: 'The Infocom command to execute (e.g., "TAKE LAMP", "GO NORTH", "INVENTORY")',
+          },
+        },
+        required: ['command'],
+      },
+    },
+  },
+];
+
+export async function executeTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutor
+): Promise<unknown> {
+  if (toolName === 'sendGameCommand') {
+    const command = typeof args.command === 'string' ? args.command : String(args.command);
+    console.info('[Game Command] Executing command:', command);
+    const result = await executor.sendGameCommand(command);
+    console.info('[Game Command] Response:', result);
+    return result;
+  }
+  throw new Error(`Unknown tool: ${toolName}`);
+}
+
+export function createToolExecutor(): ToolExecutor {
+  return {
+    sendGameCommand: async (command: string) => {
       const runner = getGameRunner();
       if (!runner) {
         return { output: 'Game not initialized. Please refresh the page.', error: true };
@@ -65,14 +89,15 @@ export const tools: TamboTool<ToolInput, ToolOutput>[] = [
       }
 
       try {
+        console.info('[Game Engine] Sending command to game:', command);
         const output = await runner.sendCommand(command);
+        console.info('[Game Engine] Game response:', output);
         return { output, error: false };
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error';
+        console.error('[Game Engine] Error executing command:', message);
         return { output: `Error: ${message}`, error: true };
       }
     },
-    inputSchema,
-    outputSchema,
-  },
-];
+  };
+}
