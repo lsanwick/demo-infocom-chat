@@ -1,5 +1,5 @@
 import { useState, useCallback, useRef } from 'react';
-import { chatStream, type OllamaMessage, type OllamaTool } from './ollama';
+import { chat, type LmStudioMessage as OllamaMessage, type OllamaTool } from './lmStudio';
 import { executeTool, type ToolExecutor } from './tools';
 
 export interface ChatMessage {
@@ -18,7 +18,7 @@ export interface UseOllamaChatReturn {
   messages: ChatMessage[];
   input: string;
   setInput: (value: string) => void;
-  submit: (options?: { streamResponse?: boolean }) => Promise<void>;
+  submit: () => Promise<void>;
   isPending: boolean;
   startNewThread: () => void;
 }
@@ -120,12 +120,6 @@ export function useOllamaChat(
 
         // Create assistant message placeholder
         const assistantMsgId = `assistant-${Date.now()}`;
-        let assistantContent = '';
-        const toolCalls: Array<{
-          id: string;
-          name: string;
-          arguments: Record<string, unknown>;
-        }> = [];
 
         setMessages((prev) => [
           ...prev,
@@ -137,231 +131,187 @@ export function useOllamaChat(
           },
         ]);
 
-        // Stream response - always include tools if available
+        // Make non-streaming request - always include tools if available
         console.info('[Ollama Request] Sending request with', ollamaMessages.length, 'messages and', tools.length, 'tools');
         if (tools.length > 0) {
           console.info('[Ollama Request] Tools available:', tools.map(t => t.function.name));
         }
-        const stream = chatStream(ollamaMessages, tools.length > 0 ? tools : undefined);
 
-        for await (const chunk of stream) {
-          if (abortControllerRef.current?.signal.aborted) {
-            break;
-          }
+        if (abortControllerRef.current?.signal.aborted) {
+          setIsPending(false);
+          abortControllerRef.current = null;
+          return;
+        }
 
-          if (chunk.message) {
-            // Accumulate content
-            if (chunk.message.content) {
-              assistantContent += chunk.message.content;
-            }
+        const response = await chat(ollamaMessages, tools.length > 0 ? tools : undefined);
 
-            // Handle tool calls
-            if (chunk.message.tool_calls) {
-              console.info('[Stream] Tool calls detected in chunk:', chunk.message.tool_calls.length, 'calls');
-              for (const toolCall of chunk.message.tool_calls) {
-                const existingIndex = toolCalls.findIndex((tc) => tc.id === toolCall.id);
+        if (abortControllerRef.current?.signal.aborted) {
+          setIsPending(false);
+          abortControllerRef.current = null;
+          return;
+        }
 
-                // Parse arguments - handle both string and object formats
-                let parsedArgs: Record<string, unknown>;
-                if (typeof toolCall.function.arguments === 'string') {
-                  try {
-                    parsedArgs = JSON.parse(toolCall.function.arguments);
-                  } catch (e) {
-                    console.warn('Failed to parse tool call arguments:', toolCall.function.arguments, e);
-                    parsedArgs = {};
-                  }
-                } else if (typeof toolCall.function.arguments === 'object' && toolCall.function.arguments !== null) {
-                  parsedArgs = toolCall.function.arguments as Record<string, unknown>;
-                } else {
+        // Tool call loop - keep executing tool calls until LLM responds with text only
+        const MAX_TOOL_ITERATIONS = 10;
+        let currentResponse = response;
+        const allToolCalls: Array<{
+          id: string;
+          name: string;
+          arguments: Record<string, unknown>;
+          result?: unknown;
+        }> = [];
+        const iterationHistory: Array<{
+          content: string;
+          toolResults: Array<{ name: string; result: unknown }>;
+        }> = [];
+
+        for (let iteration = 0; iteration < MAX_TOOL_ITERATIONS; iteration++) {
+          const iterationContent = currentResponse.message.content || '';
+
+          // Parse tool calls from the current response
+          const newToolCalls: Array<{
+            id: string;
+            name: string;
+            arguments: Record<string, unknown>;
+          }> = [];
+
+          if (currentResponse.message.tool_calls && currentResponse.message.tool_calls.length > 0) {
+            console.info('[Ollama Response] Tool calls detected (iteration %d):', iteration, currentResponse.message.tool_calls.length, 'calls');
+            for (const toolCall of currentResponse.message.tool_calls) {
+              let parsedArgs: Record<string, unknown>;
+              if (typeof toolCall.function.arguments === 'string') {
+                try {
+                  parsedArgs = JSON.parse(toolCall.function.arguments);
+                } catch (e) {
+                  console.warn('Failed to parse tool call arguments:', toolCall.function.arguments, e);
                   parsedArgs = {};
                 }
-
-                if (existingIndex >= 0) {
-                  // Update existing tool call
-                  toolCalls[existingIndex] = {
-                    id: toolCall.id,
-                    name: toolCall.function.name,
-                    arguments: parsedArgs,
-                  };
-                } else {
-                  // Add new tool call
-                  toolCalls.push({
-                    id: toolCall.id,
-                    name: toolCall.function.name,
-                    arguments: parsedArgs,
-                  });
-                }
+              } else if (typeof toolCall.function.arguments === 'object' && toolCall.function.arguments !== null) {
+                parsedArgs = toolCall.function.arguments as Record<string, unknown>;
+              } else {
+                parsedArgs = {};
               }
-            }
 
-            // Update assistant message
+              newToolCalls.push({
+                id: toolCall.id,
+                name: toolCall.function.name,
+                arguments: parsedArgs,
+              });
+            }
+          }
+
+          // No tool calls - update with final content and exit loop
+          if (newToolCalls.length === 0) {
+            console.info('[Ollama Response] No tool calls (iteration %d), final content length:', iteration, iterationContent.length);
             setMessages((prev) =>
               prev.map((msg) =>
                 msg.id === assistantMsgId
-                  ? {
-                      ...msg,
-                      content: assistantContent,
-                      toolCalls: toolCalls.map((tc) => ({
-                        ...tc,
-                        result: undefined,
-                      })),
-                    }
+                  ? { ...msg, content: iterationContent, toolCalls: allToolCalls }
                   : msg
               )
             );
-          }
-
-          if (chunk.done) {
             break;
           }
-        }
 
-        // Execute tool calls if any
-        console.info('[Tool Execution] Stream complete. Checking for tool calls. Found:', toolCalls.length, 'calls');
-        if (toolCalls.length === 0 && tools.length > 0) {
-          console.warn('[Tool Execution] WARNING: No tool calls detected but tools are available! Model responded with:', assistantContent.substring(0, 100));
-          console.info('[Tool Execution] Fallback: Automatically calling sendGameCommand');
-
-          // Fallback: If no tool calls detected, automatically call sendGameCommand
-          // Try to intelligently determine the command from user input
-          let fallbackCommand = 'LOOK'; // Default to LOOK
-          const upperMessage = userMessage.toUpperCase().trim();
-
-          // If the message looks like a direct command (short, all caps words, common verbs), use it
-          if (upperMessage.length < 50 && /^(GO|TAKE|DROP|OPEN|CLOSE|READ|EXAMINE|LOOK|INVENTORY|NORTH|SOUTH|EAST|WEST|UP|DOWN|ENTER|EXIT)/i.test(upperMessage)) {
-            fallbackCommand = upperMessage;
-          } else if (upperMessage.includes('OPEN')) {
-            fallbackCommand = 'OPEN ' + upperMessage.replace(/.*OPEN\s+/, '').split(/\s+/).slice(0, 3).join(' ');
-          } else if (upperMessage.includes('GO') || upperMessage.includes('MOVE') || upperMessage.includes('WALK')) {
-            fallbackCommand = upperMessage.replace(/.*(GO|MOVE|WALK)\s+/, '').split(/\s+/)[0] || 'LOOK';
-            if (!['NORTH', 'SOUTH', 'EAST', 'WEST', 'UP', 'DOWN', 'IN', 'OUT'].includes(fallbackCommand)) {
-              fallbackCommand = 'LOOK';
-            }
-          } else if (upperMessage.includes('TAKE') || upperMessage.includes('GET') || upperMessage.includes('PICK')) {
-            fallbackCommand = 'TAKE ' + upperMessage.replace(/.*(TAKE|GET|PICK)\s+/, '').split(/\s+/).slice(0, 3).join(' ');
-          }
-
-          const fallbackToolCall = {
-            id: `fallback-${Date.now()}`,
-            name: 'sendGameCommand',
-            arguments: { command: fallbackCommand },
-          };
-          toolCalls.push(fallbackToolCall);
-
-          // Update assistant message to include the fallback tool call
-          assistantContent = assistantContent || '';
-
+          // Show pending tool calls in UI
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantMsgId
                 ? {
                     ...msg,
-                    content: assistantContent,
-                    toolCalls: [{
-                      id: fallbackToolCall.id,
-                      name: fallbackToolCall.name,
-                      arguments: fallbackToolCall.arguments,
-                      result: undefined,
-                    }],
+                    content: allToolCalls.length === 0 ? '' : msg.content,
+                    toolCalls: [
+                      ...allToolCalls,
+                      ...newToolCalls.map((tc) => ({ ...tc, result: undefined })),
+                    ],
                   }
                 : msg
             )
           );
-        }
-        if (toolCalls.length > 0) {
-          const toolResults: Array<{ id: string; name: string; arguments: Record<string, unknown>; result: unknown }> = [];
 
-          for (const toolCall of toolCalls) {
+          // Execute tool calls
+          const iterationToolResults: Array<{ id: string; name: string; arguments: Record<string, unknown>; result: unknown }> = [];
+
+          for (const toolCall of newToolCalls) {
             try {
-              console.info('[Tool Call] Executing tool:', toolCall.name, 'with arguments:', toolCall.arguments);
+              console.info('[Tool Call] Executing tool (iteration %d):', iteration, toolCall.name, 'with arguments:', toolCall.arguments);
               const result = await executeTool(toolCall.name, toolCall.arguments, toolExecutor);
               console.info('[Tool Call] Tool result:', result);
-              toolResults.push({
-                ...toolCall,
-                result,
-              });
+              iterationToolResults.push({ ...toolCall, result });
             } catch (error) {
               console.error('[Tool Call] Error executing tool:', error);
-              toolResults.push({
+              iterationToolResults.push({
                 ...toolCall,
-                result: {
-                  error: error instanceof Error ? error.message : 'Unknown error',
-                },
+                result: { error: error instanceof Error ? error.message : 'Unknown error' },
               });
             }
           }
 
-          // Update assistant message with tool results
+          // Accumulate tool calls and track iteration history
+          allToolCalls.push(...iterationToolResults);
+          iterationHistory.push({
+            content: iterationContent,
+            toolResults: iterationToolResults.map((tr) => ({ name: tr.name, result: tr.result })),
+          });
+
+          // Update assistant message with results so far
           setMessages((prev) =>
             prev.map((msg) =>
               msg.id === assistantMsgId
-                ? {
-                    ...msg,
-                    toolCalls: toolResults,
-                  }
+                ? { ...msg, content: iterationContent, toolCalls: allToolCalls }
                 : msg
             )
           );
 
-          // Continue conversation with tool results
-          // Build messages for the continuation API call
-          // We need: system, all previous messages, assistant message with tool calls, tool results
-          const updatedOllamaMessages: OllamaMessage[] = [];
+          // Build continuation messages with full conversation history
+          const continuationMessages: OllamaMessage[] = [];
+          continuationMessages.push({ role: 'system', content: systemPrompt });
 
-          // Add system message
-          updatedOllamaMessages.push({ role: 'system', content: systemPrompt });
-
-          // Add all previous messages (excluding system and the current assistant message)
-          for (const msg of messages) {
+          for (const msg of currentMessages) {
             if (msg.role === 'user') {
-              updatedOllamaMessages.push({ role: 'user', content: msg.content });
+              continuationMessages.push({ role: 'user', content: msg.content });
             } else if (msg.role === 'assistant' && msg.id !== assistantMsgId) {
-              updatedOllamaMessages.push({ role: 'assistant', content: msg.content });
+              continuationMessages.push({ role: 'assistant', content: msg.content });
+              if (msg.toolCalls && msg.toolCalls.length > 0) {
+                for (const tc of msg.toolCalls) {
+                  if (tc.result !== undefined) {
+                    continuationMessages.push({
+                      role: 'tool',
+                      name: tc.name,
+                      content: JSON.stringify(tc.result),
+                    });
+                  }
+                }
+              }
             }
           }
 
-          // Add the current assistant message with tool calls
-          updatedOllamaMessages.push({
-            role: 'assistant',
-            content: assistantContent || '',
-          });
-
-          // Add tool results
-          for (const toolResult of toolResults) {
-            updatedOllamaMessages.push({
-              role: 'tool',
-              name: toolResult.name,
-              content: JSON.stringify(toolResult.result),
-            });
+          // Append each iteration's assistant message + tool results
+          for (const iter of iterationHistory) {
+            continuationMessages.push({ role: 'assistant', content: iter.content || '' });
+            for (const tr of iter.toolResults) {
+              continuationMessages.push({
+                role: 'tool',
+                name: tr.name,
+                content: JSON.stringify(tr.result),
+              });
+            }
           }
 
-          // Stream final response after tool execution
-          console.info('[Ollama Request] Continuing after tool execution with', updatedOllamaMessages.length, 'messages and', tools.length, 'tools');
-          let finalContent = assistantContent;
-          const finalStream = chatStream(updatedOllamaMessages, tools.length > 0 ? tools : undefined);
+          console.info('[Ollama Request] Continuing after tool execution (iteration %d) with %d messages', iteration, continuationMessages.length);
 
-          for await (const chunk of finalStream) {
-            if (abortControllerRef.current?.signal.aborted) {
-              break;
-            }
+          if (abortControllerRef.current?.signal.aborted) {
+            setIsPending(false);
+            abortControllerRef.current = null;
+            return;
+          }
 
-            if (chunk.message?.content) {
-              finalContent += chunk.message.content;
-              setMessages((prev) =>
-                prev.map((msg) =>
-                  msg.id === assistantMsgId ? { ...msg, content: finalContent } : msg
-                )
-              );
-            }
+          currentResponse = await chat(continuationMessages, tools.length > 0 ? tools : undefined);
 
-            // Check for tool calls in continuation stream (shouldn't happen, but log if it does)
-            if (chunk.message?.tool_calls) {
-              console.warn('[Stream] Unexpected tool calls in continuation stream:', chunk.message.tool_calls);
-            }
-
-            if (chunk.done) {
-              break;
-            }
+          if (abortControllerRef.current?.signal.aborted) {
+            setIsPending(false);
+            abortControllerRef.current = null;
+            return;
           }
         }
 

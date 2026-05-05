@@ -1,5 +1,5 @@
 import { getGameRunner } from './zmachine';
-import type { OllamaTool } from './ollama';
+import type { OllamaTool } from './lmStudio';
 
 export type ToolExecutor = {
   sendGameCommand: (command: string) => Promise<{ output: string; error: boolean }>;

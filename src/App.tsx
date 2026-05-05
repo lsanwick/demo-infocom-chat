@@ -1,10 +1,21 @@
-import { useEffect, useState, useRef, useCallback, useMemo } from 'react';
-import { useOllamaChat } from './lib/useOllamaChat';
-import { tools, createToolExecutor } from './lib/tools';
-import { initializeGame, isGameInitialized, clearGameSave, resetGame } from './lib/zmachine';
-import { games, getLastPlayedGame, setLastPlayedGame, getGameById, type GameInfo } from './lib/games';
-import { checkOllamaConnection, checkModelAvailable } from './lib/ollama';
-import './App.css';
+import { useEffect, useState, useRef, useCallback, useMemo } from "react";
+import { useOllamaChat } from "./lib/useOllamaChat";
+import { tools, createToolExecutor } from "./lib/tools";
+import {
+  initializeGame,
+  isGameInitialized,
+  clearGameSave,
+  resetGame,
+} from "./lib/zmachine";
+import {
+  games,
+  getLastPlayedGame,
+  setLastPlayedGame,
+  getGameById,
+  type GameInfo,
+} from "./lib/games";
+import { checkLmStudioConnection, checkModelAvailable } from "./lib/lmStudio";
+import "./App.css";
 
 const systemPrompt = `You ARE the text adventure game. You are not an assistant or helper - you are the game itself, enhanced with natural language understanding.
 
@@ -16,12 +27,18 @@ CRITICAL RULES:
    - Parser errors → describe what happens when the player tries (e.g., "You look around for something to paint with, but find nothing suitable.")
    - "I don't understand" → rephrase as the character being confused or the action not making sense in context
    - Keep the player immersed - they should feel like the game just got smarter, not like there's an AI mediating
-5. For successful commands, you MUST include the game's actual output. You may augment it by slightly rewording, adding flavor text, or providing commentary relevant to the user's intent - but never hide, omit, or summarize away what the game actually said. The player should always know what happened.
+5. For successful commands, incorporate the game's output naturally into your response. You can reword and slightly embellish the generated output, but avoid contradicting the game's output. Focus on making the response feel natural and immersive rather than restating what the game already said.
 6. If the user's message contains multiple actions, make SEPARATE sequential tool calls for each.
 7. Interpret casual language as game commands:
    - Greetings → LOOK
    - "what do I have?" → INVENTORY
    - Questions about surroundings → LOOK or EXAMINE
+
+IMPORTANT: Understand the conversation structure:
+- Messages with role "user" are commands/input from the player - these are what you need to process
+- Messages with role "assistant" are your previous responses - these are your own words
+- Messages with role "tool" contain game output from sendGameCommand - use this output to inform your response, but do NOT treat it as user input
+- The game output in tool messages is what the game engine returned - incorporate it into your response, but remember it came from the game, not from the user
 
 You are the narrator of this interactive fiction. Stay in character. Stay in the world.`;
 
@@ -33,14 +50,15 @@ interface ChatInterfaceProps {
 
 function TipsBanner({ collapsed }: { collapsed: boolean }) {
   return (
-    <div className={`tips-banner ${collapsed ? 'collapsed' : ''}`}>
+    <div className={`tips-banner ${collapsed ? "collapsed" : ""}`}>
       <div className="tips-banner-content">
         <div className="tips-banner-header">
           <span className="tips-banner-icon">&#x2728;</span>
           <span className="tips-banner-title">Try Natural Language</span>
         </div>
         <p className="tips-banner-description">
-          You can speak to the game like a person, not a parser. Try complex commands like:
+          You can speak to the game like a person, not a parser. Try complex
+          commands like:
         </p>
         <ul className="tips-banner-examples">
           <li>"Open the mailbox and read whatever's inside"</li>
@@ -54,19 +72,34 @@ function TipsBanner({ collapsed }: { collapsed: boolean }) {
 }
 
 // Extract sendGameCommand calls from message toolCalls
-function extractGameCommand(message: { toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }> }): string | null {
+function extractGameCommand(message: {
+  toolCalls?: Array<{ name: string; arguments: Record<string, unknown> }>;
+}): string | null {
   if (message.toolCalls && message.toolCalls.length > 0) {
-    const sendGameCommandCall = message.toolCalls.find(tc => tc.name === 'sendGameCommand');
-    if (sendGameCommandCall && typeof sendGameCommandCall.arguments.command === 'string') {
+    const sendGameCommandCall = message.toolCalls.find(
+      (tc) => tc.name === "sendGameCommand",
+    );
+    if (
+      sendGameCommandCall &&
+      typeof sendGameCommandCall.arguments.command === "string"
+    ) {
       return sendGameCommandCall.arguments.command;
     }
   }
   return null;
 }
 
-function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps) {
+function ChatInterface({
+  gameIntro,
+  onScroll,
+  showCommands,
+}: ChatInterfaceProps) {
   const toolExecutor = useMemo(() => createToolExecutor(), []);
-  const { messages, input, setInput, submit, isPending } = useOllamaChat(systemPrompt, tools, toolExecutor);
+  const { messages, input, setInput, submit, isPending } = useOllamaChat(
+    systemPrompt,
+    tools,
+    toolExecutor,
+  );
   const messagesRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -74,7 +107,7 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
 
   // Auto-scroll to bottom when messages change
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isPending]);
 
   // Refocus input when submission completes
@@ -86,7 +119,7 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
 
   // Show thinking indicator only before assistant starts responding
   const lastMessage = messages[messages.length - 1];
-  const showThinking = isPending && lastMessage?.role !== 'assistant';
+  const showThinking = isPending && lastMessage?.role !== "assistant";
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -113,9 +146,13 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
         )}
         <TipsBanner collapsed={tipsBannerCollapsed} />
         {messages
-          .filter((message) => message.role === 'user' || message.role === 'assistant')
+          .filter(
+            (message) =>
+              message.role === "user" || message.role === "assistant",
+          )
           .map((message) => {
-            const command = message.role === 'assistant' ? extractGameCommand(message) : null;
+            const command =
+              message.role === "assistant" ? extractGameCommand(message) : null;
 
             return (
               <div key={message.id} className="message-group">
@@ -152,11 +189,11 @@ function ChatInterface({ gameIntro, onScroll, showCommands }: ChatInterfaceProps
         <button
           type="submit"
           disabled={isPending || !input.trim()}
-          className={isPending ? 'loading' : ''}
+          className={isPending ? "loading" : ""}
           onMouseDown={(e) => e.preventDefault()}
           onTouchStart={(e) => e.preventDefault()}
         >
-          {isPending ? '>' : '>'}
+          {isPending ? ">" : ">"}
         </button>
       </form>
     </div>
@@ -167,10 +204,10 @@ function InfoModal({ onClose }: { onClose: () => void }) {
   // Close on escape key
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === "Escape") onClose();
     };
-    window.addEventListener('keydown', handleEscape);
-    return () => window.removeEventListener('keydown', handleEscape);
+    window.addEventListener("keydown", handleEscape);
+    return () => window.removeEventListener("keydown", handleEscape);
   }, [onClose]);
 
   return (
@@ -184,26 +221,36 @@ function InfoModal({ onClose }: { onClose: () => void }) {
         <section>
           <h3>Z-Machine Engine</h3>
           <p>
-            The game runs entirely in your browser using{' '}
-            <a href="https://github.com/DLehenbauer/jszm" target="_blank" rel="noopener noreferrer">
+            The game runs entirely in your browser using{" "}
+            <a
+              href="https://github.com/DLehenbauer/jszm"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
               JSZM
             </a>
-            , a JavaScript implementation of the Z-machine virtual machine that Infocom
-            created in the 1980s to run their text adventures across different platforms.
+            , a JavaScript implementation of the Z-machine virtual machine that
+            Infocom created in the 1980s to run their text adventures across
+            different platforms.
           </p>
         </section>
 
         <section>
-          <h3>Natural Language via Ollama</h3>
+          <h3>Natural Language via LM Studio</h3>
           <p>
-            The chat interface is powered by{' '}
-            <a href="https://ollama.com" target="_blank" rel="noopener noreferrer">
-              Ollama
+            The chat interface is powered by{" "}
+            <a
+              href="https://lmstudio.ai"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              LM Studio
             </a>
-            , running locally on your machine. The application uses a local LLM (default: deepseek-r1:7b)
-            to manage conversation history, streaming responses, and tool orchestration.
-            When you type a message, the LLM translates it into commands the game understands
-            via simple tool calls.
+            , running locally on your machine. The application uses a local LLM
+            (default: qwen3:8b) to manage conversation history, streaming
+            responses, and tool orchestration. When you type a message, the LLM
+            translates it into commands the game understands via simple tool
+            calls.
           </p>
         </section>
 
@@ -222,7 +269,11 @@ function InfoModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function GameSelector({ onSelectGame }: { onSelectGame: (game: GameInfo) => void }) {
+function GameSelector({
+  onSelectGame,
+}: {
+  onSelectGame: (game: GameInfo) => void;
+}) {
   return (
     <div className="game-selector">
       <h2>Choose Your Adventure</h2>
@@ -234,7 +285,9 @@ function GameSelector({ onSelectGame }: { onSelectGame: (game: GameInfo) => void
             onClick={() => onSelectGame(game)}
           >
             <span className="game-name">{game.name}</span>
-            {game.description && <span className="game-description">{game.description}</span>}
+            {game.description && (
+              <span className="game-description">{game.description}</span>
+            )}
           </button>
         ))}
       </div>
@@ -250,7 +303,13 @@ interface GameLoaderProps {
   resetKey: number;
 }
 
-function GameLoader({ game, onScroll, onChangeGame, showCommands, resetKey }: GameLoaderProps) {
+function GameLoader({
+  game,
+  onScroll,
+  onChangeGame,
+  showCommands,
+  resetKey,
+}: GameLoaderProps) {
   const [gameOutput, setGameOutput] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -267,7 +326,7 @@ function GameLoader({ game, onScroll, onChangeGame, showCommands, resetKey }: Ga
         setLoading(false);
       })
       .catch((err) => {
-        setError(err instanceof Error ? err.message : 'Failed to load game');
+        setError(err instanceof Error ? err.message : "Failed to load game");
         setLoading(false);
       });
   }, [game.file]);
@@ -292,7 +351,14 @@ function GameLoader({ game, onScroll, onChangeGame, showCommands, resetKey }: Ga
     );
   }
 
-  return <ChatInterface key={`${game.id}-${resetKey}`} gameIntro={gameOutput} onScroll={onScroll} showCommands={showCommands} />;
+  return (
+    <ChatInterface
+      key={`${game.id}-${resetKey}`}
+      gameIntro={gameOutput}
+      onScroll={onScroll}
+      showCommands={showCommands}
+    />
+  );
 }
 
 interface AppProps {
@@ -331,7 +397,7 @@ function App({ startNewThread }: AppProps) {
   // Sync URL with selected game on initial load
   useEffect(() => {
     if (selectedGame && window.location.pathname !== `/${selectedGame.id}`) {
-      window.history.replaceState({}, '', `/${selectedGame.id}`);
+      window.history.replaceState({}, "", `/${selectedGame.id}`);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally run only on mount
   }, []);
@@ -357,8 +423,8 @@ function App({ startNewThread }: AppProps) {
       startNewThread();
     };
 
-    window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
   }, [startNewThread]);
 
   const handleScroll = useCallback((scrollTop: number) => {
@@ -369,7 +435,7 @@ function App({ startNewThread }: AppProps) {
     setLastPlayedGame(game.id);
     setSelectedGame(game);
     // Update URL to match selected game
-    window.history.pushState({}, '', `/${game.id}`);
+    window.history.pushState({}, "", `/${game.id}`);
   }, []);
 
   const handleChangeGame = useCallback(() => {
@@ -378,11 +444,11 @@ function App({ startNewThread }: AppProps) {
     setGameResetKey((prev) => prev + 1);
     startNewThread();
     // Update URL back to root
-    window.history.pushState({}, '', '/');
+    window.history.pushState({}, "", "/");
   }, [startNewThread]);
 
   const handleNewGame = useCallback(() => {
-    if (confirm('Start a new game? Your progress will be lost.')) {
+    if (confirm("Start a new game? Your progress will be lost.")) {
       clearGameSave();
       resetGame();
       setGameResetKey((prev) => prev + 1);
@@ -390,7 +456,7 @@ function App({ startNewThread }: AppProps) {
       // If multiple games, go back to selector
       if (games.length > 1) {
         setSelectedGame(null);
-        window.history.pushState({}, '', '/');
+        window.history.pushState({}, "", "/");
       }
       // Otherwise stay on current game with fresh thread
     }
@@ -398,20 +464,32 @@ function App({ startNewThread }: AppProps) {
 
   return (
     <div className="app">
-      <header className={headerCollapsed ? 'collapsed' : ''}>
+      <header className={headerCollapsed ? "collapsed" : ""}>
         <h1>
-          <a href="/" onClick={(e) => { e.preventDefault(); handleChangeGame(); }}>
+          <a
+            href="/"
+            onClick={(e) => {
+              e.preventDefault();
+              handleChangeGame();
+            }}
+          >
             Infocom Chat
           </a>
         </h1>
-        <p>{selectedGame ? selectedGame.name : 'Play text adventures with natural language'}</p>
+        <p>
+          {selectedGame
+            ? selectedGame.name
+            : "Play text adventures with natural language"}
+        </p>
         <div className="header-buttons">
           {selectedGame && (
             <>
               <button
-                className={`toggle-button ${showCommands ? 'active' : ''}`}
+                className={`toggle-button ${showCommands ? "active" : ""}`}
                 onClick={() => setShowCommands(!showCommands)}
-                title={showCommands ? 'Hide game commands' : 'Show game commands'}
+                title={
+                  showCommands ? "Hide game commands" : "Show game commands"
+                }
               >
                 <span className="toggle-icon">&gt;_</span>
               </button>
@@ -431,13 +509,38 @@ function App({ startNewThread }: AppProps) {
       </header>
       <main>
         {selectedGame ? (
-          <GameLoader game={selectedGame} onScroll={handleScroll} onChangeGame={handleChangeGame} showCommands={showCommands} resetKey={gameResetKey} />
+          <GameLoader
+            game={selectedGame}
+            onScroll={handleScroll}
+            onChangeGame={handleChangeGame}
+            showCommands={showCommands}
+            resetKey={gameResetKey}
+          />
         ) : (
           <GameSelector onSelectGame={handleSelectGame} />
         )}
       </main>
       <footer>
-        Built with ❤️ with <a href="https://ollama.com" target="_blank" rel="noopener noreferrer">Ollama</a> | <a href="https://github.com/tambo-ai/demo-infocom-chat" target="_blank" rel="noopener noreferrer">GitHub</a> | <a href="https://news.ycombinator.com/item?id=46786618" target="_blank" rel="noopener noreferrer">Join the discussion on HN</a>
+        Built with ❤️ with{" "}
+        <a href="https://lmstudio.ai" target="_blank" rel="noopener noreferrer">
+          LM Studio
+        </a>{" "}
+        |{" "}
+        <a
+          href="https://github.com/tambo-ai/demo-infocom-chat"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub
+        </a>{" "}
+        |{" "}
+        <a
+          href="https://news.ycombinator.com/item?id=46786618"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Join the discussion on HN
+        </a>
       </footer>
       {showInfo && <InfoModal onClose={() => setShowInfo(false)} />}
     </div>
@@ -445,54 +548,59 @@ function App({ startNewThread }: AppProps) {
 }
 
 function AppWithProviders() {
-  const [ollamaError, setOllamaError] = useState<string | null>(null);
-  const [checkingOllama, setCheckingOllama] = useState(true);
+  const [lmStudioError, setLmStudioError] = useState<string | null>(null);
+  const [checkingLmStudio, setCheckingLmStudio] = useState(true);
   const [startNewThreadKey, setStartNewThreadKey] = useState(0);
 
   useEffect(() => {
-    async function checkOllama() {
-      setCheckingOllama(true);
-      setOllamaError(null);
+    async function checkLmStudio() {
+      setCheckingLmStudio(true);
+      setLmStudioError(null);
 
-      const isConnected = await checkOllamaConnection();
+      const isConnected = await checkLmStudioConnection();
       if (!isConnected) {
-        setOllamaError('Cannot connect to Ollama. Please make sure Ollama is running (run `ollama serve`).');
-        setCheckingOllama(false);
+        setLmStudioError(
+          "Cannot connect to LM Studio. Please make sure LM Studio is running and the server is enabled (toggle the 🛰️ icon).",
+        );
+        setCheckingLmStudio(false);
         return;
       }
 
       const modelAvailable = await checkModelAvailable();
       if (!modelAvailable) {
-        const modelName = import.meta.env.VITE_OLLAMA_MODEL || 'qwen2.5:7b';
-        setOllamaError(`Model not found. Please pull the model first (run \`ollama pull ${modelName}\`).`);
-        setCheckingOllama(false);
+        const modelName =
+          import.meta.env.VITE_LM_STUDIO_MODEL || "qwen/qwen3.6-35b-a3b";
+        setLmStudioError(
+          `Model not loaded. Please load the model in LM Studio (search for "${modelName}" and click Download).`,
+        );
+        setCheckingLmStudio(false);
         return;
       }
 
-      setCheckingOllama(false);
+      setCheckingLmStudio(false);
     }
 
-    checkOllama();
+    checkLmStudio();
   }, []);
 
   const handleStartNewThread = useCallback(() => {
     setStartNewThreadKey((prev) => prev + 1);
   }, []);
 
-  if (checkingOllama) {
+  if (checkingLmStudio) {
     return (
       <div className="loading-screen">
-        <h1>Checking Ollama Connection...</h1>
-        <p>Verifying local Ollama instance</p>
+        <h1>Checking LM Studio Connection...</h1>
+        <p>Verifying local LM Studio server</p>
       </div>
     );
   }
 
-  if (ollamaError) {
+  if (lmStudioError) {
     return (
       <div className="error-screen">
-        <h1>Ollama Connection Error</h1>
-        <p>{ollamaError}</p>
+        <h1>LM Studio Connection Error</h1>
+        <p>{lmStudioError}</p>
         <button onClick={() => window.location.reload()}>Retry</button>
       </div>
     );
