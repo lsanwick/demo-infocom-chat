@@ -4,13 +4,15 @@ This file provides guidance to Claude Code when working on this repository.
 
 ## Project Overview
 
-Infocom Chat is a Tambo demo that lets users play classic Infocom text adventures using natural language. It demonstrates Tambo's tool calling capabilities by translating conversational input into Z-machine parser commands.
+Infocom Chat is a demo that lets users play classic Infocom text adventures using natural language. It demonstrates LLM tool calling by translating conversational input into Z-machine parser commands, using a local oMLX server (OpenAI-compatible API).
 
 ## Architecture
 
+- **`src/lib/omlx.ts`** - Client for the oMLX OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`). Base URL, API key, and model come from `VITE_OMLX_*` env vars.
+- **`src/lib/useOmlxChat.ts`** - React hook that drives the chat loop: builds OpenAI-format messages, calls `chat()`, executes tool calls, and feeds tool results back until the model produces a final response.
 - **`src/lib/zmachine.ts`** - Wrapper around JSZM that bridges the generator-based I/O with async/await. The Z-machine uses generators for `print` and `read` operations; we override these and drive execution with `.next()`.
-- **`src/lib/tambo.ts`** - Defines the `sendGameCommand` Tambo tool with input/output schemas using Zod.
-- **`src/App.tsx`** - Main React app with TamboProvider setup, system prompt, and chat UI.
+- **`src/lib/tools.ts`** - Defines the `sendGameCommand` tool schema and executor.
+- **`src/App.tsx`** - Main React app with system prompt, chat UI, and oMLX connection check on startup.
 
 ## Key Patterns
 
@@ -24,16 +26,17 @@ this.game.read = function* (maxlen) {
 };
 ```
 
-### Tambo Tool Definition
-Tools use `inputSchema` and `outputSchema` (Zod schemas), not the deprecated `toolSchema`:
+### Tool Definition
+Tools are defined in OpenAI function-calling format (`ChatTool` in `src/lib/omlx.ts`) and passed to the chat completions API:
 
 ```typescript
-const tool: TamboTool<Input, Output> = {
-  name: 'sendGameCommand',
-  description: '...',
-  tool: async ({ command }) => { ... },
-  inputSchema: z.object({ command: z.string() }),
-  outputSchema: z.object({ output: z.string(), error: z.boolean() }),
+const tool: ChatTool = {
+  type: 'function',
+  function: {
+    name: 'sendGameCommand',
+    description: '...',
+    parameters: { type: 'object', properties: { command: { type: 'string', description: '...' } }, required: ['command'] },
+  },
 };
 ```
 
@@ -46,7 +49,7 @@ The system prompt instructs the AI to BE the game, not a helper. It should:
 ## Commands
 
 ```bash
-npm run dev         # Start dev server
+npm run dev         # Start dev server (proxies /v1 to oMLX at localhost:8000)
 npm run check-types # Type-check without building (fast)
 npm run build       # Production build
 npm run preview     # Preview production build
@@ -54,8 +57,17 @@ npm run preview     # Preview production build
 
 **Note:** Use `npm run check-types` to verify TypeScript compiles correctly. It's much faster than `npm run build` since it skips the Vite bundling step.
 
+## Environment
+
+Copy `.env.example` to `.env` and configure:
+
+- `VITE_OMLX_BASE_URL` - oMLX API base (default `/v1`, which the Vite dev server proxies to `http://localhost:8000`)
+- `VITE_OMLX_API_KEY` - oMLX API key from `~/.omlx/settings.json` (`auth.api_key`); empty if auth is disabled
+- `VITE_OMLX_MODEL` - Model id as served by oMLX (default `Qwen4-35B-A3B-oQ4e-mtp`)
+
 ## Dependencies
 
-- `@tambo-ai/react` - Tambo React SDK (provides TamboProvider, hooks, tool types)
 - `jszm` - Z-machine interpreter (installed from GitHub)
-- `zod` - Schema validation for tool definitions
+- `react` / `react-dom` - UI
+
+No AI SDK dependencies: the app talks directly to the local oMLX OpenAI-compatible API via `fetch`.

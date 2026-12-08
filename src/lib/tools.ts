@@ -1,11 +1,11 @@
 import { getGameRunner } from './zmachine';
-import type { OllamaTool } from './lmStudio';
+import type { ChatTool } from './omlx';
 
 export type ToolExecutor = {
   sendGameCommand: (command: string) => Promise<{ output: string; error: boolean }>;
 };
 
-export const tools: OllamaTool[] = [
+export const tools: ChatTool[] = [
   {
     type: 'function',
     function: {

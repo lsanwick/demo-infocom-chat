@@ -1,5 +1,5 @@
 import { useEffect, useState, useRef, useCallback, useMemo } from "react";
-import { useOllamaChat } from "./lib/useOllamaChat";
+import { useOmlxChat } from "./lib/useOmlxChat";
 import { tools, createToolExecutor } from "./lib/tools";
 import {
   initializeGame,
@@ -14,7 +14,7 @@ import {
   getGameById,
   type GameInfo,
 } from "./lib/games";
-import { checkLmStudioConnection, checkModelAvailable } from "./lib/lmStudio";
+import { checkOmlxConnection, checkModelAvailable } from "./lib/omlx";
 import "./App.css";
 
 const systemPrompt = `You ARE the text adventure game. You are not an assistant or helper - you are the game itself, enhanced with natural language understanding.
@@ -95,7 +95,7 @@ function ChatInterface({
   showCommands,
 }: ChatInterfaceProps) {
   const toolExecutor = useMemo(() => createToolExecutor(), []);
-  const { messages, input, setInput, submit, isPending } = useOllamaChat(
+  const { messages, input, setInput, submit, isPending } = useOmlxChat(
     systemPrompt,
     tools,
     toolExecutor,
@@ -236,18 +236,18 @@ function InfoModal({ onClose }: { onClose: () => void }) {
         </section>
 
         <section>
-          <h3>Natural Language via LM Studio</h3>
+          <h3>Natural Language via oMLX</h3>
           <p>
             The chat interface is powered by{" "}
             <a
-              href="https://lmstudio.ai"
+              href="https://omlx.ai"
               target="_blank"
               rel="noopener noreferrer"
             >
-              LM Studio
+              oMLX
             </a>
-            , running locally on your machine. The application uses a local LLM
-            (default: qwen3:8b) to manage conversation history, streaming
+            , running locally on your Mac. The application uses a local LLM
+            (default: Qwen4-35B-A3B) to manage conversation history, streaming
             responses, and tool orchestration. When you type a message, the LLM
             translates it into commands the game understands via simple tool
             calls.
@@ -522,8 +522,8 @@ function App({ startNewThread }: AppProps) {
       </main>
       <footer>
         Built with ❤️ with{" "}
-        <a href="https://lmstudio.ai" target="_blank" rel="noopener noreferrer">
-          LM Studio
+        <a href="https://omlx.ai" target="_blank" rel="noopener noreferrer">
+          oMLX
         </a>{" "}
         |{" "}
         <a
@@ -548,59 +548,59 @@ function App({ startNewThread }: AppProps) {
 }
 
 function AppWithProviders() {
-  const [lmStudioError, setLmStudioError] = useState<string | null>(null);
-  const [checkingLmStudio, setCheckingLmStudio] = useState(true);
+  const [omlxError, setOmlxError] = useState<string | null>(null);
+  const [checkingOmlx, setCheckingOmlx] = useState(true);
   const [startNewThreadKey, setStartNewThreadKey] = useState(0);
 
   useEffect(() => {
-    async function checkLmStudio() {
-      setCheckingLmStudio(true);
-      setLmStudioError(null);
+    async function checkOmlx() {
+      setCheckingOmlx(true);
+      setOmlxError(null);
 
-      const isConnected = await checkLmStudioConnection();
+      const isConnected = await checkOmlxConnection();
       if (!isConnected) {
-        setLmStudioError(
-          "Cannot connect to LM Studio. Please make sure LM Studio is running and the server is enabled (toggle the 🛰️ icon).",
+        setOmlxError(
+          "Cannot connect to oMLX. Please make sure oMLX is running and the server is enabled.",
         );
-        setCheckingLmStudio(false);
+        setCheckingOmlx(false);
         return;
       }
 
       const modelAvailable = await checkModelAvailable();
       if (!modelAvailable) {
         const modelName =
-          import.meta.env.VITE_LM_STUDIO_MODEL || "qwen/qwen3.6-35b-a3b";
-        setLmStudioError(
-          `Model not loaded. Please load the model in LM Studio (search for "${modelName}" and click Download).`,
+          import.meta.env.VITE_OMLX_MODEL || "Qwen4-35B-A3B-oQ4e-mtp";
+        setOmlxError(
+          `Model not available. Please load "${modelName}" in oMLX (open the dashboard at http://localhost:8000/admin and load it).`,
         );
-        setCheckingLmStudio(false);
+        setCheckingOmlx(false);
         return;
       }
 
-      setCheckingLmStudio(false);
+      setCheckingOmlx(false);
     }
 
-    checkLmStudio();
+    checkOmlx();
   }, []);
 
   const handleStartNewThread = useCallback(() => {
     setStartNewThreadKey((prev) => prev + 1);
   }, []);
 
-  if (checkingLmStudio) {
+  if (checkingOmlx) {
     return (
       <div className="loading-screen">
-        <h1>Checking LM Studio Connection...</h1>
-        <p>Verifying local LM Studio server</p>
+        <h1>Checking oMLX Connection...</h1>
+        <p>Verifying local oMLX server</p>
       </div>
     );
   }
 
-  if (lmStudioError) {
+  if (omlxError) {
     return (
       <div className="error-screen">
-        <h1>LM Studio Connection Error</h1>
-        <p>{lmStudioError}</p>
+        <h1>oMLX Connection Error</h1>
+        <p>{omlxError}</p>
         <button onClick={() => window.location.reload()}>Retry</button>
       </div>
     );

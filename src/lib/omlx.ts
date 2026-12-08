@@ -1,17 +1,38 @@
-// LM Studio client — OpenAI-compatible API
-// Default: http://localhost:1234/v1/chat/completions
+// oMLX client — OpenAI-compatible API
+// Default: http://localhost:8000/v1/chat/completions
 
-const LM_STUDIO_BASE_URL = import.meta.env.VITE_LM_STUDIO_BASE_URL || 'http://localhost:1234/v1';
-const LM_STUDIO_API_KEY = import.meta.env.VITE_LM_STUDIO_API_KEY || 'lm-studio';
-const LM_STUDIO_MODEL = import.meta.env.VITE_LM_STUDIO_MODEL || 'qwen3:8b';
+const OMLX_BASE_URL = import.meta.env.VITE_OMLX_BASE_URL || 'http://localhost:8000/v1';
+const OMLX_API_KEY = import.meta.env.VITE_OMLX_API_KEY || '';
+const OMLX_MODEL = import.meta.env.VITE_OMLX_MODEL || 'Qwen4-35B-A3B-oQ4e-mtp';
 
-export interface LmStudioMessage {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: string;
-  name?: string;
+function authHeaders(): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (OMLX_API_KEY) {
+    headers['Authorization'] = `Bearer ${OMLX_API_KEY}`;
+  }
+  return headers;
 }
 
-export interface OllamaTool {
+export interface OmlxToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface OmlxMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | null;
+  name?: string;
+  tool_call_id?: string;
+  tool_calls?: OmlxToolCall[];
+}
+
+export interface ChatTool {
   type: 'function';
   function: {
     name: string;
@@ -27,16 +48,7 @@ export interface OllamaTool {
   };
 }
 
-export interface LmStudioToolCall {
-  id: string;
-  type: 'function';
-  function: {
-    name: string;
-    arguments: string;
-  };
-}
-
-export interface LmStudioChatResponse {
+export interface OmlxChatResponse {
   id: string;
   object: string;
   created: number;
@@ -47,7 +59,7 @@ export interface LmStudioChatResponse {
     message: {
       role: string;
       content: string | null;
-      tool_calls?: LmStudioToolCall[];
+      tool_calls?: OmlxToolCall[];
     };
   }>;
   usage?: {
@@ -57,7 +69,7 @@ export interface LmStudioChatResponse {
   };
 }
 
-export interface LmStudioStreamChunk {
+export interface OmlxStreamChunk {
   id: string;
   object: string;
   created: number;
@@ -67,18 +79,16 @@ export interface LmStudioStreamChunk {
     delta: {
       role?: string;
       content?: string | null;
-      tool_calls?: LmStudioToolCall[];
+      tool_calls?: OmlxToolCall[];
     };
     finish_reason: string | null;
   }>;
 }
 
-// Normalize LM Studio response to match Ollama's response shape
-export function normalizeResponse(data: LmStudioChatResponse): {
+export interface ChatResponse {
   message: {
     role: string;
     content: string;
-    thinking?: string;
     tool_calls?: Array<{
       id: string;
       type: 'function';
@@ -87,7 +97,9 @@ export function normalizeResponse(data: LmStudioChatResponse): {
   };
   done: boolean;
   done_reason: string | null;
-} {
+}
+
+export function normalizeResponse(data: OmlxChatResponse): ChatResponse {
   const choice = data.choices[0];
   return {
     message: {
@@ -105,54 +117,19 @@ export function normalizeResponse(data: LmStudioChatResponse): {
 }
 
 export async function chat(
-  messages: LmStudioMessage[],
-  tools?: Array<{
-    type: 'function';
-    function: {
-      name: string;
-      description: string;
-      parameters: {
-        type: 'object';
-        properties: Record<string, { type: string; description: string }>;
-        required?: string[];
-      };
-    };
-  }>
-): Promise<{
-  message: {
-    role: string;
-    content: string;
-    thinking?: string;
-    tool_calls?: Array<{
-      id: string;
-      type: 'function';
-      function: { name: string; arguments: string | Record<string, unknown> };
-    }>;
-  };
-  done: boolean;
-  done_reason: string | null;
-}> {
-  const url = `${LM_STUDIO_BASE_URL}/chat/completions`;
+  messages: OmlxMessage[],
+  tools?: ChatTool[]
+): Promise<ChatResponse> {
+  const url = `${OMLX_BASE_URL}/chat/completions`;
 
   const requestBody: {
     model: string;
-    messages: Array<{ role: string; content: string; name?: string }>;
-    tools?: Array<{
-      type: 'function';
-      function: {
-        name: string;
-        description: string;
-        parameters: {
-          type: 'object';
-          properties: Record<string, { type: string; description: string }>;
-          required?: string[];
-        };
-      };
-    }>;
-    stream: false;
+    messages: OmlxMessage[];
+    tools?: ChatTool[];
+    stream: boolean;
   } = {
-    model: LM_STUDIO_MODEL,
-    messages: messages.map(m => ({ role: m.role, content: m.content, name: m.name })),
+    model: OMLX_MODEL,
+    messages,
     stream: false,
   };
 
@@ -162,41 +139,26 @@ export async function chat(
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${LM_STUDIO_API_KEY}`,
-    },
+    headers: authHeaders(),
     body: JSON.stringify(requestBody),
   });
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`LM Studio API error: ${response.status} ${response.statusText} - ${errorText}`);
+    throw new Error(`oMLX API error: ${response.status} ${response.statusText} - ${errorText}`);
   }
 
-  const data: LmStudioChatResponse = await response.json();
+  const data: OmlxChatResponse = await response.json();
   return normalizeResponse(data);
 }
 
 export async function* chatStream(
-  messages: LmStudioMessage[],
-  tools?: Array<{
-    type: 'function';
-    function: {
-      name: string;
-      description: string;
-      parameters: {
-        type: 'object';
-        properties: Record<string, { type: string; description: string }>;
-        required?: string[];
-      };
-    };
-  }>
+  messages: OmlxMessage[],
+  tools?: ChatTool[]
 ): AsyncGenerator<{
   message?: {
     role?: string;
     content?: string;
-    thinking?: string;
     tool_calls?: Array<{
       id: string;
       type: 'function';
@@ -205,27 +167,16 @@ export async function* chatStream(
   };
   done: boolean;
 }> {
-  const url = `${LM_STUDIO_BASE_URL}/chat/completions`;
+  const url = `${OMLX_BASE_URL}/chat/completions`;
 
   const requestBody: {
     model: string;
-    messages: Array<{ role: string; content: string; name?: string }>;
-    tools?: Array<{
-      type: 'function';
-      function: {
-        name: string;
-        description: string;
-        parameters: {
-          type: 'object';
-          properties: Record<string, { type: string; description: string }>;
-          required?: string[];
-        };
-      };
-    }>;
-    stream: true;
+    messages: OmlxMessage[];
+    tools?: ChatTool[];
+    stream: boolean;
   } = {
-    model: LM_STUDIO_MODEL,
-    messages: messages.map(m => ({ role: m.role, content: m.content, name: m.name })),
+    model: OMLX_MODEL,
+    messages,
     stream: true,
   };
 
@@ -235,20 +186,17 @@ export async function* chatStream(
 
   const response = await fetch(url, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Bearer ${LM_STUDIO_API_KEY}`,
-    },
+    headers: authHeaders(),
     body: JSON.stringify(requestBody),
   });
 
   if (!response.ok) {
     const errorText = await response.text();
-    throw new Error(`LM Studio API error: ${response.status} ${response.statusText} - ${errorText}`);
+    throw new Error(`oMLX API error: ${response.status} ${response.statusText} - ${errorText}`);
   }
 
   if (!response.body) {
-    throw new Error('No response body from LM Studio API');
+    throw new Error('No response body from oMLX API');
   }
 
   const reader = response.body.getReader();
@@ -272,7 +220,7 @@ export async function* chatStream(
         if (!jsonStr.trim()) continue;
 
         try {
-          const chunk: LmStudioStreamChunk = JSON.parse(jsonStr);
+          const chunk: OmlxStreamChunk = JSON.parse(jsonStr);
           const choice = chunk.choices[0];
           const delta = choice.delta;
 
@@ -301,7 +249,7 @@ export async function* chatStream(
             yield { done: true };
           }
         } catch (e) {
-          console.warn('Failed to parse LM Studio chunk:', jsonStr, e);
+          console.warn('Failed to parse oMLX chunk:', jsonStr, e);
         }
       }
     }
@@ -310,10 +258,11 @@ export async function* chatStream(
   }
 }
 
-export async function checkLmStudioConnection(): Promise<boolean> {
+export async function checkOmlxConnection(): Promise<boolean> {
   try {
-    const response = await fetch(`${LM_STUDIO_BASE_URL}/models`, {
+    const response = await fetch(`${OMLX_BASE_URL}/models`, {
       method: 'GET',
+      headers: authHeaders(),
     });
     return response.ok;
   } catch {
@@ -323,13 +272,15 @@ export async function checkLmStudioConnection(): Promise<boolean> {
 
 export async function checkModelAvailable(): Promise<boolean> {
   try {
-    const response = await fetch(`${LM_STUDIO_BASE_URL}/models`);
+    const response = await fetch(`${OMLX_BASE_URL}/models`, {
+      headers: authHeaders(),
+    });
     if (!response.ok) return false;
 
     const data = await response.json();
     const models = data.data || data.models || [];
     return models.some((m: { id: string; model?: string }) =>
-      m.id === LM_STUDIO_MODEL || m.model === LM_STUDIO_MODEL
+      m.id === OMLX_MODEL || m.model === OMLX_MODEL
     );
   } catch {
     return false;
