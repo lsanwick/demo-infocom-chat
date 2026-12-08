@@ -86,7 +86,7 @@ export class ZMachineRunner {
       return intro + '\n[Game restored from auto-save]\n\n' + restoreOutput;
     }
 
-    return intro;
+    return intro.trim();
   }
 
   async sendCommand(command: string, autoSave = true): Promise<string> {
